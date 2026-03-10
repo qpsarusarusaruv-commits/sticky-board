@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <title>セクション分けリアルタイムボード</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.0.1/socket.io.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/interactjs/dist/interact.min.js"></script>
+    <style>
+        body { margin: 0; overflow: hidden; font-family: sans-serif; }
+        #board { display: flex; width: 100vw; height: 100vh; position: relative; background: #ddd; }
+        
+        /* セクションのデザイン */
+        .section {
+            flex: 1; position: relative; border: 2px dashed #bbb;
+            display: flex; flex-direction: column; align-items: center;
+        }
+        .section-header {
+            padding: 20px; font-size: 24px; font-weight: bold; color: #666;
+            pointer-events: none; /* ヘッダーがクリックを邪魔しないように */
+        }
+        #info-section { background-color: #f9f9f9; }
+        #proposal-section { background-color: #e3f2fd; }
+
+        .sticky-note {
+            width: 150px; height: 160px; position: absolute; padding: 10px;
+            box-shadow: 3px 3px 10px rgba(0,0,0,0.2);
+            border-top: 20px solid rgba(0,0,0,0.1); box-sizing: border-box;
+            display: flex; flex-direction: column; z-index: 10;
+        }
+        .note-content { flex-grow: 1; border: none; background: transparent; resize: none; outline: none; }
+        .delete-btn { position: absolute; top: -22px; right: 5px; cursor: pointer; }
+        .color-picker { display: flex; gap: 4px; margin-top: 5px; }
+        .color-dot { width: 12px; height: 12px; border-radius: 50%; cursor: pointer; border: 1px solid rgba(0,0,0,0.1); }
+    </style>
+</head>
+<body>
+
+    <div id="board">
+        <div class="section" id="info" style="border-right: 2px solid #ccc;">
+            <div class="section-header">最新の情報</div>
+        </div>
+        <div class="section" id="proposal">
+            <div class="section-header">提案</div>
+        </div>
+
+        {% for note in notes %}
+        <div class="sticky-note" id="note-{{ note.id }}" 
+             style="transform: translate({{ note.x }}px, {{ note.y }}px); background-color: {{ note.color }};"
+             data-x="{{ note.x }}" data-y="{{ note.y }}">
+            <div class="delete-btn" onclick="deleteNote({{ note.id }})">×</div>
+            <textarea class="note-content" oninput="editNote({{ note.id }}, this.value)">{{ note.content }}</textarea>
+            <div class="color-picker">
+                <div class="color-dot" style="background: #ffff88;" onclick="changeColor({{ note.id }}, '#ffff88')"></div>
+                <div class="color-dot" style="background: #ffc1cc;" onclick="changeColor({{ note.id }}, '#ffc1cc')"></div>
+                <div class="color-dot" style="background: #b3e5fc;" onclick="changeColor({{ note.id }}, '#b3e5fc')"></div>
+            </div>
+        </div>
+        {% endfor %}
+    </div>
+
+    <script>
+        const socket = io();
+
+        // ドラッグ機能
+        interact('.sticky-note').draggable({
+            ignoreFrom: 'textarea, .delete-btn, .color-dot',
+            listeners: {
+                move (event) {
+                    var target = event.target
+                    var x = (parseFloat(target.getAttribute('data-x')) || 0) + event.dx
+                    var y = (parseFloat(target.getAttribute('data-y')) || 0) + event.dy
+                    target.style.transform = `translate(${x}px, ${y}px)`
+                    target.setAttribute('data-x', x)
+                    target.setAttribute('data-y', y)
+                },
+                end (event) {
+                    const id = event.target.id.split('-')[1];
+                    const x = Math.round(event.target.getAttribute('data-x'));
+                    const y = Math.round(event.target.getAttribute('data-y'));
+                    
+                    // 現在の座標から所属セクションを判定
+                    const section = x < window.innerWidth / 2 ? 'info' : 'proposal';
+                    socket.emit('move_note', { id: id, x: x, y: y, section: section });
+                }
+            }
+        });
+
+        // ダブルクリックで追加（クリックした場所によってセクションを決める）
+        document.querySelectorAll('.section').forEach(sectionEl => {
+            sectionEl.addEventListener('dblclick', (e) => {
+                socket.emit('add_note', { 
+                    x: e.clientX, 
+                    y: e.clientY, 
+                    section: sectionEl.id 
+                });
+            });
+        });
+
+        // --- 同期用イベント受信 ---
+        socket.on('note_moved', (data) => {
+            const el = document.getElementById('note-' + data.id);
+            if (el) {
+                el.style.transform = `translate(${data.x}px, ${data.y}px)`;
+                el.setAttribute('data-x', data.x); el.setAttribute('data-y', data.y);
+            }
+        });
+
+        socket.on('note_added', () => location.reload());
+        socket.on('note_edited', (data) => {
+            const el = document.querySelector(`#note-${data.id} textarea`);
+            if (el) el.value = data.content;
+        });
+        socket.on('note_deleted', (data) => {
+            const el = document.getElementById('note-' + data.id);
+            if (el) el.remove();
+        });
+        socket.on('color_changed', (data) => {
+            const el = document.getElementById('note-' + data.id);
+            if (el) el.style.backgroundColor = data.color;
+        });
+
+        function deleteNote(id) {
+            if (confirm('削除しますか？')) socket.emit('delete_note', { id: id });
+        }
+        function editNote(id, content) {
+            socket.emit('edit_note', { id: id, content: content });
+        }
+        function changeColor(id, color) {
+            document.getElementById('note-' + id).style.backgroundColor = color;
+            socket.emit('change_color', { id: id, color: color });
+        }
+    </script>
+</body>
+</html>
